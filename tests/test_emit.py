@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -419,6 +420,23 @@ class PortableCoreTest(unittest.TestCase):
             # A copied file ships copy_from, never inline content.
             self.assertIsNotNone(copied["src/Core.h"].copy_from)
             self.assertIsNone(copied["src/Core.h"].content)
+
+    def test_portable_copy_excludes_untracked_headers_and_collisions(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = pathlib.Path(td).resolve()
+            subprocess.run(["git", "init", "-q", str(src)], check=True)
+            for rel in ["src/Core.h", "src/Collision.h", "include/collision.h", "build/Generated.h"]:
+                path = src / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#pragma once\n")
+            subprocess.run(["git", "-C", str(src), "add", "src", "include"], check=True)
+            (src / "src" / "Outside.h").symlink_to(src / "build" / "Generated.h")
+            subprocess.run(["git", "-C", str(src), "add", "src/Outside.h"], check=True)
+            product = produce(self._portable_ir(), source_dir=src)
+            self.assertEqual(
+                [f.path for f in product["files"] if f.provenance == "copied-user-file"],
+                ["src/Core.h"],
+            )
 
     def test_emit_writes_scaffold_to_disk(self):
         with tempfile.TemporaryDirectory() as td:

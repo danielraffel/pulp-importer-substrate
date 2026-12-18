@@ -72,6 +72,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
@@ -1481,6 +1482,30 @@ def make_framework_free_predicate(framework_tokens: list[str]):
     return is_framework_free
 
 
+def _project_headers(source_dir: Path) -> list[Path]:
+    """Consider only indexed project files or conventional archive source roots."""
+    try:
+        output = subprocess.run(
+            ["git", "-C", str(source_dir), "ls-files", "-z", "--", "."],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ).stdout
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        paths = list(source_dir.iterdir())
+        for dirname in ("Source", "src", "include"):
+            directory = source_dir / dirname
+            if directory.is_dir() and not directory.is_symlink():
+                paths.extend(directory.rglob("*"))
+    else:
+        paths = [source_dir / name for name in output.decode(errors="surrogateescape").split("\0") if name]
+
+    return sorted(
+        path for path in paths
+        if path.suffix.lower() in {".h", ".hpp"}
+        and not any(part.startswith(".") for part in path.relative_to(source_dir).parts)
+        and path.resolve() == path and path.is_file()
+    )
+
+
 def _portable_core_files(ir: dict, source_dir: Path | None,
                          is_framework_free,
                          boundary_name_markers: list[str]) -> list[Path]:
@@ -1503,7 +1528,7 @@ def _portable_core_files(ir: dict, source_dir: Path | None,
     if source_dir is None or not source_dir.exists():
         return []
     out: list[Path] = []
-    for hdr in sorted(source_dir.rglob("*.h")) + sorted(source_dir.rglob("*.hpp")):
+    for hdr in _project_headers(source_dir.resolve()):
         try:
             text = hdr.read_text(errors="ignore")
         except OSError:
@@ -1513,7 +1538,13 @@ def _portable_core_files(ir: dict, source_dir: Path | None,
         if not is_framework_free(text):
             continue  # not framework-free
         out.append(hdr)
-    return out
+    # The scaffold materializes headers by basename. A collision has no
+    # faithful winner because another copied header may include either file.
+    names: dict[str, int] = {}
+    for header in out:
+        key = header.name.casefold()
+        names[key] = names.get(key, 0) + 1
+    return [header for header in out if names[header.name.casefold()] == 1]
 
 
 def _safe_asset_destination(source_path: str) -> str | None:
